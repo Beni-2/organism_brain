@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bio Organism</title>
+    <style>
+        body { margin:0; background:#010401; color:#0f0; font-family:'Courier New',monospace; overflow:hidden; user-select:none; }
+        #ui-layer {
+            position:absolute; top:0; left:0; width:100%; padding:20px;
+            pointer-events:none; display:flex; justify-content:space-between;
+            box-sizing:border-box;
+            background:linear-gradient(to bottom,rgba(0,0,0,0.9),transparent); z-index:10;
+        }
+        .stats {
+            background:rgba(0,10,0,0.97); border-left:4px solid #0f0;
+            padding:15px 22px; font-size:13px; pointer-events:auto;
+            min-width:320px; border-radius:0 12px 12px 0;
+        }
+        .bar-container { width:100%; height:6px; background:#051505; margin:5px 0 10px 0; border:1px solid #0a250a; overflow:hidden; border-radius:3px; }
+        .bar { height:100%; width:0%; transition:width 0.3s; }
+        #energy-bar { background:#4caf50; }
+        #curiosity-bar { background:#ffeb3b; }
+        .critical { animation:flash 0.4s infinite; background:#f44336 !important; }
+        @keyframes flash { 0%{opacity:1} 50%{opacity:0.2} 100%{opacity:1} }
+        canvas { display:block; cursor:crosshair; }
+        #telemetry {
+            position:absolute; bottom:20px; left:20px; font-size:11px; color:#0c0;
+            background:rgba(0,0,0,0.85); padding:15px; border:1px solid #040; border-radius:8px;
+            line-height:1.8;
+        }
+        .brain-label { font-size:11px; color:#9f9; margin-top:10px; border-top:1px solid #030; padding-top:10px; }
+        .mode-tag { font-weight:bold; padding:4px 12px; background:#1b5e20; color:#fff; border-radius:4px; text-transform:uppercase; font-size:10px; letter-spacing:2px; }
+
+        /* ── NEURAL PANEL ──────────────────────────────────────────── */
+        #neural-panel {
+            position: fixed;
+            bottom: 22px;
+            right: 22px;
+            width: 280px;
+            height: 280px;
+            z-index: 30;
+            pointer-events: none;
+            border-radius: 16px;
+            overflow: hidden;
+            /* fully transparent glass */
+            background: rgba(0, 8, 2, 0.22);
+            border: 1px solid rgba(0, 255, 80, 0.09);
+            box-shadow:
+                inset 0 0 60px rgba(0, 0, 0, 0.5),
+                0 0 30px rgba(0, 255, 80, 0.03);
+        }
+        #neural-canvas { display: block; }
+        #neural-caption {
+            position: absolute;
+            bottom: 7px; left: 0; width: 100%;
+            text-align: center;
+            font-size: 7.5px;
+            letter-spacing: 3.5px;
+            color: rgba(0, 255, 80, 0.18);
+            font-family: 'Courier New', monospace;
+            text-transform: uppercase;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui-layer">
+    <div>
+        <div style="font-weight:bold;letter-spacing:4px;color:#fff;font-size:22px;">BIO ORGANISM v2.0</div>
+        <div style="font-size:10px;opacity:0.8;color:#0f0;margin-top:5px;">Chemotaxis · Self-Preservation · Neural Foraging</div>
+    </div>
+    <div class="stats">
+        <div>METABOLIC ENERGY</div>
+        <div class="bar-container"><div id="energy-bar" class="bar"></div></div>
+        <div>HUNGER DRIVE</div>
+        <div class="bar-container"><div id="curiosity-bar" class="bar"></div></div>
+        <div class="brain-label">
+            STATE: <span id="mode-text" class="mode-tag">FORAGING</span><br>
+            NEAREST FOOD: <span id="nearest-val" style="color:#ffeb3b">–</span><br>
+            LEFT SCENT: <span id="lscent-val" style="color:#4caf50">0</span> &nbsp;
+            RIGHT SCENT: <span id="rscent-val" style="color:#4caf50">0</span>
+        </div>
+    </div>
+</div>
+
+<div id="telemetry">
+    X: <span id="val-x">0</span> &nbsp; Y: <span id="val-y">0</span><br>
+    HEADING: <span id="val-angle">0°</span> &nbsp; SPEED: <span id="val-v">0</span><br>
+    <span style="color:#0f0">CAM-LOCK: ORGANISM · CHEMOTAXIS ACTIVE</span>
+</div>
+
+<canvas id="c"></canvas>
+
+<!-- Neural synaptic panel — must be before the closing script tag -->
+<div id="neural-panel">
+    <canvas id="neural-canvas" width="280" height="280"></canvas>
+    <div id="neural-caption">Neural · Synaptic · Network</div>
+
+<script>
+const canvas = document.getElementById("c");
+const ctx    = canvas.getContext("2d");
+
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize); resize();
+
+let zoom = 1.0;
+window.addEventListener('wheel', e => {
+    zoom = Math.max(0.15, Math.min(6.0, zoom * (e.deltaY > 0 ? 0.9 : 1.1)));
+}, { passive: true });
+
+// ── UI refs ──────────────────────────────────────────────────────────────────
+const energyBar   = document.getElementById("energy-bar");
+const curiosityBar= document.getElementById("curiosity-bar");
+const modeText    = document.getElementById("mode-text");
+const nearestVal  = document.getElementById("nearest-val");
+const lscentVal   = document.getElementById("lscent-val");
+const rscentVal   = document.getElementById("rscent-val");
+const valX        = document.getElementById("val-x");
+const valY        = document.getElementById("val-y");
+const valAngle    = document.getElementById("val-angle");
+const valV        = document.getElementById("val-v");
+
+// ── NEURAL ARCHITECTURE ──────────────────────────────────────────────────────
+// The brain's ONLY job: compare left vs right scent, fire motor neurons accordingly.
+// Left-stronger  → fire RIGHT-turn motors  (turn toward food on left)
+// Right-stronger → fire LEFT-turn motors   (turn toward food on right)
+// Both strong    → fire FORWARD motors     (food ahead, charge it)
+// Neither        → random wander via slow sine oscillator
+
+const N          = 200;
+const N_SENS_L   = 12;  // left antenna neurons  (ids 0–11)
+const N_SENS_R   = 12;  // right antenna neurons  (ids 12–23)
+const N_INTER    = 140; // interneurons           (ids 24–163)
+const N_MOT_F    = 12;  // forward motors         (ids 164–175)
+const N_MOT_L    = 12;  // left-turn motors       (ids 176–187)
+const N_MOT_R    = 12;  // right-turn motors      (ids 188–199)
+
+const SENS_L  = Array.from({length: N_SENS_L},  (_, i) => i);
+const SENS_R  = Array.from({length: N_SENS_R},  (_, i) => 12 + i);
+const INTER   = Array.from({length: N_INTER},   (_, i) => 24 + i);
+const MOT_F   = Array.from({length: N_MOT_F},   (_, i) => 164 + i);
+const MOT_L   = Array.from({length: N_MOT_L},   (_, i) => 176 + i);
+const MOT_R   = Array.from({length: N_MOT_R},   (_, i) => 188 + i);
+
+const neurons = Array.from({length: N}, (_, i) => ({
+    v: 0,
+    threshold: (i < 24) ? 0.15 : 0.75,   // sensory neurons fire easily
+    decay: 0.88 + Math.random() * 0.05,
+    spike: 0,
+    lastSpike: -999,
+    x: Math.random() * 300 - 150,
+    y: Math.random() * 300 - 150
+}));
+
+// Synapses — sparse Float32 matrix
+const W = Array.from({length: N}, () => new Float32Array(N));
+
+// Wire sensory → interneurons
+SENS_L.forEach(s => {
+    for (let k = 0; k < 10; k++) W[s][INTER[Math.floor(Math.random() * N_INTER)]] = 0.5 + Math.random() * 0.3;
+});
+SENS_R.forEach(s => {
+    for (let k = 0; k < 10; k++) W[s][INTER[Math.floor(Math.random() * N_INTER)]] = 0.5 + Math.random() * 0.3;
+});
+
+// Wire interneurons → motor pools
+// Crucially: LEFT sensors drive RIGHT turns (tropotaxis cross-wiring)
+SENS_L.forEach(s => {
+    MOT_R.forEach(m => { W[s][m] = 0.6; });   // left scent → turn right toward it
+});
+SENS_R.forEach(s => {
+    MOT_L.forEach(m => { W[s][m] = 0.6; });   // right scent → turn left toward it
+});
+// Both sides drive forward
+SENS_L.forEach(s => MOT_F.forEach(m => { W[s][m] = 0.3; }));
+SENS_R.forEach(s => MOT_F.forEach(m => { W[s][m] = 0.3; }));
+INTER.forEach(l => {
+    for (let k = 0; k < 6; k++) {
+        const pool = [MOT_F, MOT_L, MOT_R][Math.floor(Math.random()*3)];
+        W[l][pool[Math.floor(Math.random()*pool.length)]] = 0.35 + Math.random() * 0.2;
+    }
+});
+
+// ── ORGANISM STATE ────────────────────────────────────────────────────────────
+const org = {
+    x: 0, y: 0,
+    angle: Math.random() * Math.PI * 2,
+    v: 0,
+    rv: 0,          // current rotational velocity
+    energy: 1.0,
+    hunger: 0.2,    // 0=sated, 1=starving
+    stepCount: 0,
+    wanderT: 0,     // wander oscillator timer
+};
+
+// Trail
+const trail = [];
+
+// ── NUTRIENTS ─────────────────────────────────────────────────────────────────
+const NUTRIENT_COUNT = 60;
+const nutrients = [];
+function spawnNutrient(i) {
+    const r = 800 + Math.random() * 4000;
+    const a = Math.random() * Math.PI * 2;
+    nutrients[i] = { x: org.x + Math.cos(a)*r, y: org.y + Math.sin(a)*r };
+}
+for (let i = 0; i < NUTRIENT_COUNT; i++) spawnNutrient(i);
+
+// ── STEP ──────────────────────────────────────────────────────────────────────
+function step() {
+    org.stepCount++;
+    const now = org.stepCount;
+
+    // Energy drain — faster when hungry
+    org.energy -= 0.0008 + org.hunger * 0.0004;
+    org.hunger  = Math.min(1.0, org.hunger + 0.0003);
+    if (org.energy <= 0) { org.energy = 0; return; }
+
+    // ── 1. BILATERAL ANTENNA SAMPLING ────────────────────────────────────────
+    // Antennae point 45° outward from heading
+    const perpL = org.angle - Math.PI * 0.35;
+    const perpR = org.angle + Math.PI * 0.35;
+    const REACH = 80;
+
+    const axL = org.x + Math.cos(perpL) * REACH;
+    const ayL = org.y + Math.sin(perpL) * REACH;
+    const axR = org.x + Math.cos(perpR) * REACH;
+    const ayR = org.y + Math.sin(perpR) * REACH;
+
+    let leftScent = 0, rightScent = 0, nearestDist = Infinity, nearestNut = null;
+
+    nutrients.forEach(n => {
+        const dl = Math.hypot(n.x - axL, n.y - ayL);
+        const dr = Math.hypot(n.x - axR, n.y - ayR);
+        const dc = Math.hypot(n.x - org.x, n.y - org.y);
+        leftScent  += 60000 / (dl + 800);
+        rightScent += 60000 / (dr + 800);
+        if (dc < nearestDist) { nearestDist = dc; nearestNut = n; }
+    });
+
+    // ── 2. DRIVE SENSORY NEURONS ─────────────────────────────────────────────
+    const lNorm = Math.min(leftScent  / 30, 1.0);
+    const rNorm = Math.min(rightScent / 30, 1.0);
+
+    // Hunger amplifies sensory gain — starving fly is hypersensitive to food
+    const hungerGain = 1.0 + org.hunger * 4.0;
+
+    SENS_L.forEach(s => { neurons[s].v += lNorm * hungerGain * 0.6; });
+    SENS_R.forEach(s => { neurons[s].v += rNorm * hungerGain * 0.6; });
+
+    // ── 3. NEURAL SPIKING ────────────────────────────────────────────────────
+    const spikes = [];
+    neurons.forEach((n, i) => {
+        n.v *= n.decay;
+        if (n.v > n.threshold) {
+            n.spike = 1; n.v = 0; n.lastSpike = now;
+            spikes.push(i);
+        } else n.spike = 0;
+    });
+
+    // ── 4. SYNAPTIC PROPAGATION + STDP LEARNING ──────────────────────────────
+    spikes.forEach(pre => {
+        for (let post = 0; post < N; post++) {
+            if (W[pre][post] === 0) continue;
+            neurons[post].v += W[pre][post];
+            // STDP: strengthen synapses that fire together
+            const dt = now - neurons[pre].lastSpike;
+            if (dt > 0 && dt < 20 && neurons[post].spike) {
+                W[pre][post] = Math.min(2.0, W[pre][post] + 0.02);
+            }
+        }
+    });
+
+    // ── 5. READ MOTOR OUTPUT ─────────────────────────────────────────────────
+    let fwdSpikes = 0, lSpikes = 0, rSpikes = 0;
+    spikes.forEach(i => {
+        if (MOT_F.includes(i)) fwdSpikes++;
+        if (MOT_L.includes(i)) lSpikes++;
+        if (MOT_R.includes(i)) rSpikes++;
+    });
+
+    // ── 6. LOCOMOTION — DIRECT CHEMOTAXIS STEERING ───────────────────────────
+    // The key insight: steering is driven by the DIFFERENCE in bilateral scent.
+    // The neural motor output modulates this, but the scent gradient is the core signal.
+
+    const gradient   = leftScent - rightScent;   // + = food on left, – = food on right
+    const totalScent  = leftScent + rightScent;
+    const gradStrength = Math.min(Math.abs(gradient) / Math.max(totalScent, 0.1), 1.0);
+
+    // Chemotaxis turn: steer toward the stronger scent side
+    // gradient > 0 → food on left → turn left (negative rv)
+    // gradient < 0 → food on right → turn right (positive rv)
+    const chemoTurn = -gradient * 0.0008 * hungerGain;
+
+    // Neural modulation: motor spike imbalance adds a small extra nudge
+    const neuralTurn = (rSpikes - lSpikes) * 0.003;
+
+    // Wander: slow sine when gradient is flat (low totalScent)
+    org.wanderT += 0.012;
+    const wanderAmt = Math.max(0, 1 - gradStrength * 2) * 0.025;
+    const wanderTurn = Math.sin(org.wanderT) * wanderAmt;
+
+    // Combine, apply inertia, clamp hard
+    const targetRv = chemoTurn + neuralTurn + wanderTurn;
+    org.rv = org.rv * 0.6 + targetRv * 0.4;
+    org.rv = Math.max(-0.06, Math.min(0.06, org.rv));  // max ~3.4°/frame
+
+    org.angle += org.rv;
+
+    // Speed: faster when hungry and food is near, always some baseline
+    const baseSpeed = 2.5 + fwdSpikes * 0.4;
+    const hungerBoost = org.hunger * 2.0;
+    const targetV = baseSpeed + hungerBoost;
+    org.v = org.v * 0.85 + targetV * 0.15;
+
+    org.x += org.v * Math.cos(org.angle);
+    org.y += org.v * Math.sin(org.angle);
+
+    // ── 7. CONSUMPTION ───────────────────────────────────────────────────────
+    nutrients.forEach((n, i) => {
+        if (Math.hypot(n.x - org.x, n.y - org.y) < 55) {
+            org.energy = Math.min(1.5, org.energy + 0.8);
+            org.hunger = Math.max(0, org.hunger - 0.6);
+            spawnNutrient(i);
+        }
+        // Respawn if too far
+        if (Math.hypot(n.x - org.x, n.y - org.y) > 8000) spawnNutrient(i);
+    });
+
+    // ── 8. UI UPDATE ─────────────────────────────────────────────────────────
+    energyBar.style.width = Math.min(100, org.energy * 100) + "%";
+    energyBar.className   = "bar" + (org.energy < 0.3 ? " critical" : "");
+    curiosityBar.style.width = (org.hunger * 100) + "%";
+
+    const state = org.hunger > 0.7 ? "STARVING" :
+                  gradStrength > 0.15 ? "TRACKING" :
+                  totalScent > 5 ? "FORAGING" : "SEARCHING";
+    modeText.innerText    = state;
+    nearestVal.innerText  = nearestDist < 9999 ? Math.round(nearestDist) + "u" : "–";
+    lscentVal.innerText   = leftScent.toFixed(1);
+    rscentVal.innerText   = rightScent.toFixed(1);
+    valX.innerText        = Math.round(org.x);
+    valY.innerText        = Math.round(org.y);
+    valAngle.innerText    = Math.round(((org.angle * 180 / Math.PI) % 360 + 360) % 360) + "°";
+    valV.innerText        = org.v.toFixed(1);
+
+    // Store antenna positions for drawing
+    org._axL = axL; org._ayL = ayL;
+    org._axR = axR; org._ayR = ayR;
+    org._leftScent  = leftScent;
+    org._rightScent = rightScent;
+    org._nearestNut = nearestNut;
+    org._nearestDist = nearestDist;
+}
+
+// ── DRAW ──────────────────────────────────────────────────────────────────────
+function draw() {
+    ctx.fillStyle = "#010401";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // World camera: org always at screen center
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-org.x, -org.y);
+
+    // Grid
+    const gs = 1000;
+    const hw = (canvas.width  / 2) / zoom + gs;
+    const hh = (canvas.height / 2) / zoom + gs;
+    const gx0 = Math.floor((org.x - hw) / gs) * gs;
+    const gy0 = Math.floor((org.y - hh) / gs) * gs;
+    ctx.strokeStyle = "rgba(0,255,0,0.022)";
+    ctx.lineWidth = 1 / zoom;
+    for (let x = gx0; x < org.x + hw; x += gs) { ctx.beginPath(); ctx.moveTo(x, org.y - hh); ctx.lineTo(x, org.y + hh); ctx.stroke(); }
+    for (let y = gy0; y < org.y + hh; y += gs) { ctx.beginPath(); ctx.moveTo(org.x - hw, y); ctx.lineTo(org.x + hw, y); ctx.stroke(); }
+
+    // Draw line to nearest nutrient (hunger beacon)
+    if (org._nearestNut && org._nearestDist < 2500 && org.hunger > 0.3) {
+        const alpha = Math.min(0.4, org.hunger * 0.5);
+        ctx.strokeStyle = `rgba(255,180,0,${alpha})`;
+        ctx.lineWidth = 1.5 / zoom;
+        ctx.setLineDash([20 / zoom, 15 / zoom]);
+        ctx.beginPath();
+        ctx.moveTo(org.x, org.y);
+        ctx.lineTo(org._nearestNut.x, org._nearestNut.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+
+    // Trail
+    trail.push({x: org.x, y: org.y});
+    if (trail.length > 150) trail.shift();
+    for (let i = 1; i < trail.length; i++) {
+        const a = (i / trail.length) * 0.45;
+        ctx.strokeStyle = `rgba(0,190,255,${a})`;
+        ctx.lineWidth = (i / trail.length) * 5 / zoom;
+        ctx.beginPath();
+        ctx.moveTo(trail[i-1].x, trail[i-1].y);
+        ctx.lineTo(trail[i].x,   trail[i].y);
+        ctx.stroke();
+    }
+
+    // Nutrients
+    nutrients.forEach(n => {
+        const dx = n.x - org.x, dy = n.y - org.y;
+        if (Math.abs(dx) > hw || Math.abs(dy) > hh) return;
+        const dist = Math.hypot(dx, dy);
+        // Pulse size based on distance (closer = bigger apparent size)
+        const r = Math.min(22, 8000 / (dist + 500));
+        ctx.fillStyle = dist < 300 ? "#8f8" : "#0f0";
+        ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, Math.PI * 2); ctx.fill();
+        // Glow ring
+        ctx.strokeStyle = `rgba(0,255,0,${Math.min(0.4, 600/dist)})`;
+        ctx.lineWidth = 2 / zoom;
+        ctx.beginPath(); ctx.arc(n.x, n.y, r + 8, 0, Math.PI * 2); ctx.stroke();
+    });
+
+    // ── ORGANISM ──────────────────────────────────────────────────────────────
+    ctx.save();
+    ctx.translate(org.x, org.y);
+    ctx.rotate(org.angle);
+
+    // Antenna lines + tips (colored by scent intensity)
+    const lAng = -Math.PI * 0.35;
+    const rAng =  Math.PI * 0.35;
+    const lIntensity = Math.min(1, org._leftScent  / 40);
+    const rIntensity = Math.min(1, org._rightScent / 40);
+
+    ctx.lineWidth = 1.5 / zoom;
+    // Left antenna
+    ctx.strokeStyle = `rgba(${Math.round(255*lIntensity)},${Math.round(200*lIntensity)},0,0.7)`;
+    ctx.beginPath(); ctx.moveTo(20, -8); ctx.lineTo(20 + Math.cos(lAng)*80, Math.sin(lAng)*80); ctx.stroke();
+    ctx.fillStyle = `rgba(255,220,0,${0.4 + lIntensity * 0.6})`;
+    ctx.beginPath(); ctx.arc(20 + Math.cos(lAng)*80, Math.sin(lAng)*80, 5/zoom, 0, Math.PI*2); ctx.fill();
+    // Right antenna
+    ctx.strokeStyle = `rgba(${Math.round(255*rIntensity)},${Math.round(200*rIntensity)},0,0.7)`;
+    ctx.beginPath(); ctx.moveTo(20, 8); ctx.lineTo(20 + Math.cos(rAng)*80, Math.sin(rAng)*80); ctx.stroke();
+    ctx.fillStyle = `rgba(255,220,0,${0.4 + rIntensity * 0.6})`;
+    ctx.beginPath(); ctx.arc(20 + Math.cos(rAng)*80, Math.sin(rAng)*80, 5/zoom, 0, Math.PI*2); ctx.fill();
+
+    // Pulsing energy aura
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.004);
+    const energyColor = org.energy < 0.3
+        ? `rgba(255,50,0,${0.15 + pulse*0.2})`
+        : `rgba(0,220,255,${0.08 + pulse*0.12})`;
+    ctx.strokeStyle = energyColor;
+    ctx.lineWidth = (3 + pulse * 4) / zoom;
+    ctx.beginPath(); ctx.arc(0, 0, 48 + pulse * 8, 0, Math.PI * 2); ctx.stroke();
+
+    // Wings
+    const flapHz = 0.02 + Math.min(org.v, 12) * 0.004;
+    const flap = Math.sin(performance.now() * flapHz * 80) * 15 + 6;
+    ctx.fillStyle = "rgba(185,230,255,0.4)";
+    ctx.beginPath(); ctx.ellipse(-10, -22, 24, Math.max(1, Math.abs(flap)), -0.4, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-10,  22, 24, Math.max(1, Math.abs(flap)),  0.4, 0, Math.PI*2); ctx.fill();
+
+    // Body — color reflects energy (green=healthy, red=starving)
+    const bodyR = org.energy < 0.3 ? 220 : 140;
+    const bodyG = Math.round(80 + org.energy * 160);
+    ctx.fillStyle = `rgb(${bodyR},${bodyG},130)`;
+    ctx.beginPath(); ctx.ellipse(0, 0, 34, 20, 0, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = "rgba(0,229,255,0.3)";
+    ctx.lineWidth = 2 / zoom;
+    ctx.stroke();
+
+    // Eyes — glow brighter when tracking food
+    const eyeGlow = 0.6 + (org._nearestDist < 500 ? 0.4 : 0);
+    ctx.fillStyle = `rgba(255,60,60,${eyeGlow})`;
+    ctx.beginPath(); ctx.arc(30, -12, 9, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(30,  12, 9, 0, Math.PI*2); ctx.fill();
+
+    ctx.restore(); // organism
+    ctx.restore(); // world
+
+
+
+    // Screen center crosshair
+    const cx = canvas.width/2, cy = canvas.height/2;
+    ctx.strokeStyle = "rgba(0,229,255,0.1)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cx-55, cy); ctx.lineTo(cx+55, cy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, cy-55); ctx.lineTo(cx, cy+55); ctx.stroke();
+}
+
+
+
+// ════════════════════════════════════════════════════════════════════════════
+// NEURAL SYNAPTIC PANEL
+// Transparent glass box, bottom-right. Shows:
+//   • thin translucent curved lines = synaptic connections
+//   • tiny glow orbs = neuron nodes
+//   • traveling bright particles = active synaptic signals firing
+// ════════════════════════════════════════════════════════════════════════════
+const nCanvas = document.getElementById('neural-canvas');
+const nCtx    = nCanvas.getContext('2d');
+const NW = 280, NH = 280;
+
+// Map neuron.x/y (range -150..150) into panel space with padding
+const N_PAD   = 20;
+const N_SCALE = (NW - N_PAD * 2) / 300;
+function nPos(neuron) {
+    return {
+        px: NW / 2 + neuron.x * N_SCALE,
+        py: NH / 2 + neuron.y * N_SCALE
+    };
+}
+
+// Color palette per neuron class
+function nColor(i) {
+    if (SENS_L.includes(i)) return { r: 0,   g: 255, b: 110 }; // lime  — left sensory
+    if (SENS_R.includes(i)) return { r: 60,  g: 255, b: 0   }; // green — right sensory
+    if (MOT_F.includes(i))  return { r: 0,   g: 150, b: 255 }; // cyan  — forward motor
+    if (MOT_L.includes(i))  return { r: 255, g: 190, b: 0   }; // amber — left motor
+    if (MOT_R.includes(i))  return { r: 210, g: 50,  b: 255 }; // violet— right motor
+    return                         { r: 0,   g: 110, b: 60  }; // dim green — interneuron
+}
+
+// Pre-compute edge list: up to 3 strongest connections per pre-neuron
+// Done once so we don't O(N²) scan every frame
+const EDGES = [];
+for (let pre = 0; pre < N; pre++) {
+    const row = [];
+    for (let post = 0; post < N; post++) {
+        if (post !== pre && W[pre][post] > 0.08)
+            row.push({ post, w: W[pre][post] });
+    }
+    row.sort((a, b) => b.w - a.w);
+    row.slice(0, 3).forEach(e => EDGES.push({ pre, post: e.post, w: e.w }));
+}
+
+// ── Synaptic signal particles ─────────────────────────────────────────────
+// Each particle travels along a bezier from pre → post neuron
+const PARTICLES = [];
+const MAX_PARTICLES = 120;
+
+function spawnParticle(pre, post) {
+    if (PARTICLES.length >= MAX_PARTICLES) return;
+    const p0 = nPos(neurons[pre]);
+    const p1 = nPos(neurons[post]);
+    // Bezier control point arcs slightly to one side for organic curves
+    const cpx = (p0.px + p1.px) / 2 + (p1.py - p0.py) * 0.25;
+    const cpy = (p0.py + p1.py) / 2 - (p1.px - p0.px) * 0.25;
+    const c   = nColor(pre);
+    PARTICLES.push({
+        t: 0,
+        speed: 0.012 + Math.random() * 0.025,
+        x0: p0.px, y0: p0.py,
+        cpx, cpy,
+        x1: p1.px, y1: p1.py,
+        r: c.r, g: c.g, b: c.b,
+        radius: 1.3 + Math.random() * 1.8,
+        alpha:  0.65 + Math.random() * 0.35
+    });
+}
+
+// ── Main render for the neural panel ─────────────────────────────────────
+function drawNeural() {
+    nCtx.clearRect(0, 0, NW, NH);
+
+    // Soft radial vignette — darkens edges so network floats in void
+    const vig = nCtx.createRadialGradient(NW/2, NH/2, 55, NW/2, NH/2, 155);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,0.60)');
+    nCtx.fillStyle = vig;
+    nCtx.fillRect(0, 0, NW, NH);
+
+    // ── 1. SYNAPTIC LINK LINES ─────────────────────────────────────────────
+    // Thin, translucent curved bezier arcs between connected neurons.
+    // Active edges (either endpoint spiking) brighten dramatically.
+    EDGES.forEach(e => {
+        const p0     = nPos(neurons[e.pre]);
+        const p1     = nPos(neurons[e.post]);
+        const c      = nColor(e.pre);
+        const firing = neurons[e.pre].spike || neurons[e.post].spike;
+
+        // Bezier arc control point
+        const cpx = (p0.px + p1.px) / 2 + (p1.py - p0.py) * 0.25;
+        const cpy = (p0.py + p1.py) / 2 - (p1.px - p0.px) * 0.25;
+
+        // Gradient fades along the link direction
+        const grad = nCtx.createLinearGradient(p0.px, p0.py, p1.px, p1.py);
+        const a0 = firing ? 0.50 : 0.055;
+        const a1 = firing ? 0.72 : 0.018;
+        grad.addColorStop(0, `rgba(${c.r},${c.g},${c.b},${a0})`);
+        grad.addColorStop(1, `rgba(${c.r},${c.g},${c.b},${a1})`);
+
+        nCtx.strokeStyle = grad;
+        nCtx.lineWidth   = firing ? 0.55 + e.w * 0.55 : 0.22;
+        nCtx.beginPath();
+        nCtx.moveTo(p0.px, p0.py);
+        nCtx.quadraticCurveTo(cpx, cpy, p1.px, p1.py);
+        nCtx.stroke();
+
+        // Spawn a traveling signal particle when synapse is active
+        if (firing && Math.random() < 0.10) spawnParticle(e.pre, e.post);
+    });
+
+    // ── 2. SIGNAL PARTICLES — traveling orbs along active synapses ─────────
+    for (let i = PARTICLES.length - 1; i >= 0; i--) {
+        const p = PARTICLES[i];
+        p.t += p.speed;
+        if (p.t >= 1) { PARTICLES.splice(i, 1); continue; }
+
+        // Quadratic bezier interpolation
+        const u  = 1 - p.t;
+        const bx = u*u*p.x0 + 2*u*p.t*p.cpx + p.t*p.t*p.x1;
+        const by = u*u*p.y0 + 2*u*p.t*p.cpy + p.t*p.t*p.y1;
+
+        // Sine envelope: fade in then out across the journey
+        const envelope = Math.sin(p.t * Math.PI);
+        const alpha    = p.alpha * envelope;
+
+        // Outer glow halo (soft radial gradient)
+        const haloR = p.radius * 4.5;
+        const halo  = nCtx.createRadialGradient(bx, by, 0, bx, by, haloR);
+        halo.addColorStop(0,    `rgba(${p.r},${p.g},${p.b},${alpha * 0.75})`);
+        halo.addColorStop(0.45, `rgba(${p.r},${p.g},${p.b},${alpha * 0.30})`);
+        halo.addColorStop(1,    `rgba(${p.r},${p.g},${p.b},0)`);
+        nCtx.fillStyle = halo;
+        nCtx.beginPath(); nCtx.arc(bx, by, haloR, 0, Math.PI * 2); nCtx.fill();
+
+        // Bright core orb
+        nCtx.fillStyle = `rgba(235,255,235,${alpha})`;
+        nCtx.beginPath(); nCtx.arc(bx, by, p.radius, 0, Math.PI * 2); nCtx.fill();
+    }
+
+    // ── 3. NEURON ORBS ────────────────────────────────────────────────────
+    // Tiny specular spheres. Firing neurons burst with a bright glow.
+    for (let i = 0; i < N; i++) {
+        const n      = neurons[i];
+        const { px, py } = nPos(n);
+        const c      = nColor(i);
+        const firing = n.spike === 1;
+
+        // Base radius depends on neuron class
+        const isSensory = SENS_L.includes(i) || SENS_R.includes(i);
+        const isMotor   = MOT_F.includes(i) || MOT_L.includes(i) || MOT_R.includes(i);
+        const baseR = isSensory ? 2.7 : isMotor ? 2.3 : 1.5;
+        const drawR = firing ? baseR * 2.7 : baseR;
+        const alpha = firing ? 1.0 : 0.28;
+
+        if (firing) {
+            // Burst glow — large radial bloom
+            const burst = nCtx.createRadialGradient(px, py, 0, px, py, drawR * 5.5);
+            burst.addColorStop(0,    'rgba(255,255,255,0.92)');
+            burst.addColorStop(0.30, `rgba(${c.r},${c.g},${c.b},0.70)`);
+            burst.addColorStop(1,    `rgba(${c.r},${c.g},${c.b},0)`);
+            nCtx.fillStyle = burst;
+            nCtx.beginPath(); nCtx.arc(px, py, drawR * 5.5, 0, Math.PI * 2); nCtx.fill();
+        }
+
+        // Specular orb: white highlight offset slightly for 3-D feel
+        const orb = nCtx.createRadialGradient(
+            px - drawR * 0.3, py - drawR * 0.3, 0,
+            px, py, drawR
+        );
+        orb.addColorStop(0, `rgba(255,255,255,${alpha * 0.95})`);
+        orb.addColorStop(1, `rgba(${c.r},${c.g},${c.b},${alpha * 0.60})`);
+        nCtx.fillStyle = orb;
+        nCtx.beginPath(); nCtx.arc(px, py, drawR, 0, Math.PI * 2); nCtx.fill();
+    }
+}
+// ── LOOP ──────────────────────────────────────────────────────────────────────
+function loop() {
+    if (org.energy > 0) step();
+    draw();
+    drawNeural();
+    requestAnimationFrame(loop);
+}
+loop();
+</script>
+
+</div>
+</body>
+</html>
